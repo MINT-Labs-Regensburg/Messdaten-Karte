@@ -221,6 +221,11 @@ class MemberRoleUpdate(BaseModel):
     role: ProjectRole
 
 
+class MemberCandidate(BaseModel):
+    id: uuid.UUID
+    username: str
+
+
 class MemberOut(BaseModel):
     user_id: uuid.UUID
     username: str

@@ -167,9 +167,18 @@
   pointer-events: none;
 }
 .radius-value {
-  min-width: 80px;
+  flex: none;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.radius-input {
+  width: 96px;
   text-align: right;
-  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.radius-input[aria-invalid='true'] {
+  border-color: var(--danger);
 }
 .center-handle {
   background: var(--surface);

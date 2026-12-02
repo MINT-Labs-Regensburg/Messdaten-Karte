@@ -1,13 +1,13 @@
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.deps import DB, Access
 from app.errors import conflict, not_found
 from app.models import ProjectMember, User
-from app.schemas import MemberAdd, MemberOut, MemberRoleUpdate
+from app.schemas import MemberAdd, MemberCandidate, MemberOut, MemberRoleUpdate
 
 router = APIRouter(prefix="/projects/{project}/members", tags=["Members"])
 
@@ -33,6 +33,24 @@ async def list_members(access: Access, db: DB) -> list[MemberOut]:
         .order_by(ProjectMember.role.desc(), User.username)
     )
     return [MemberOut(user_id=uid, username=name, role=role) for uid, name, role in rows]
+
+
+@router.get("/candidates", response_model=list[MemberCandidate])
+async def member_candidates(
+    access: Access,
+    db: DB,
+    q: str = Query("", max_length=64),
+    limit: int = Query(20, ge=1, le=50),
+) -> list[MemberCandidate]:
+    """Aktive Benutzer, die noch kein Mitglied sind (Auswahl beim Hinzufügen)."""
+    access.require_manager()
+    members = select(ProjectMember.user_id).where(ProjectMember.project_id == access.project.id)
+    query = select(User.id, User.username).where(User.is_active.is_(True), User.id.not_in(members))
+    if q := q.strip():
+        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.where(User.username.ilike(f"%{escaped}%", escape="\\"))
+    rows = await db.execute(query.order_by(func.lower(User.username)).limit(limit))
+    return [MemberCandidate(id=uid, username=name) for uid, name in rows]
 
 
 @router.post("", status_code=201, response_model=MemberOut)
