@@ -55,11 +55,11 @@ async def register(body: Credentials, request: Request, response: Response, db: 
     settings = get_settings(request)
     limiter = request.app.state.limiter
     ip_key = f"register:{client_ip(request)}"
-    limiter.check(ip_key, settings.auth_rate_limit_count, settings.auth_rate_limit_window_s)
+    await limiter.check(ip_key, settings.auth_rate_limit_count, settings.auth_rate_limit_window_s)
     if not await appsettings.registration_enabled(db, settings):
         raise forbidden("registration_disabled", "Registration is disabled")
     user = await create_user(db, settings, body.username, body.password)
-    limiter.add(ip_key, settings.auth_rate_limit_window_s)
+    await limiter.add(ip_key, settings.auth_rate_limit_window_s)
     set_session_cookie(response, settings, user, remember=False)
     return user_out(user)
 
@@ -71,8 +71,8 @@ async def login(body: LoginRequest, request: Request, response: Response, db: DB
     window = settings.auth_rate_limit_window_s
     ip_key = f"login:ip:{client_ip(request)}"
     user_key = f"login:user:{body.username.lower()}"
-    limiter.check(ip_key, settings.auth_rate_limit_count, window)
-    limiter.check(user_key, settings.auth_rate_limit_count, window)
+    await limiter.check(ip_key, settings.auth_rate_limit_count, window)
+    await limiter.check(user_key, settings.auth_rate_limit_count, window)
 
     user = await db.scalar(select(User).where(func.lower(User.username) == body.username.lower()))
     if user is None:
@@ -81,13 +81,13 @@ async def login(body: LoginRequest, request: Request, response: Response, db: DB
     else:
         ok = await asyncio.to_thread(verify_password, user.password_hash, body.password)
     if not ok or user is None:
-        limiter.add(ip_key, window)
-        limiter.add(user_key, window)
+        await limiter.add(ip_key, window)
+        await limiter.add(user_key, window)
         raise unauthorized("invalid_credentials", "Invalid username or password")
     if not user.is_active:
         raise forbidden("account_disabled", "Account is disabled")
 
-    limiter.reset(user_key)
+    await limiter.reset(user_key)
     csrf = set_session_cookie(response, settings, user, remember=body.remember_me)
     return LoginResponse(user=user_out(user), csrf_token=csrf)
 
@@ -120,10 +120,10 @@ async def change_password(
     user = require_user(principal)
     limiter = request.app.state.limiter
     key = f"pwchange:{user.id}"
-    limiter.check(key, settings.auth_rate_limit_count, settings.auth_rate_limit_window_s)
+    await limiter.check(key, settings.auth_rate_limit_count, settings.auth_rate_limit_window_s)
     ok = await asyncio.to_thread(verify_password, user.password_hash, body.current_password)
     if not ok:
-        limiter.add(key, settings.auth_rate_limit_window_s)
+        await limiter.add(key, settings.auth_rate_limit_window_s)
         raise ApiError(401, "invalid_credentials", "Current password is incorrect")
     user.password_hash = await asyncio.to_thread(
         hash_password, body.new_password, settings.hash_scheme

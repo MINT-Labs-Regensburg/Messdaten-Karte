@@ -1,9 +1,14 @@
+import asyncio
 import math
 import uuid
+from unittest.mock import ANY
+
+import pytest
+from redis.asyncio import Redis as AsyncRedis
 
 from app.services.geo import from_local_xy
-from app.services.heatmap import GridSpec, compute_grid
-from tests.conftest import CENTER
+from app.services.heatmap import GridSpec, HeatmapCache, compute_grid
+from tests.conftest import CENTER, TEST_REDIS_URL
 from tests.test_measurements import values
 
 LAT, LON = CENTER["lat"], CENTER["lon"]
@@ -257,3 +262,85 @@ def test_heatmap_validation(api, alice):
         base, params={"metric": temp, "from": "2026-02-01T00:00:00Z", "to": "2026-01-01T00:00:00Z"}
     )
     assert r.status_code == 422
+
+
+# ------------------------------------------------- Cache über mehrere Worker (Redis)
+
+
+def test_heatmap_cache_is_shared_between_workers(make_api, redis_db):
+    """Zwei App-Instanzen an derselben Redis stehen für zwei Worker-Prozesse."""
+    a, b = make_api(), make_api()
+    alice = a.register("alice")
+    p = a.project(alice)
+    add_points(a, p, 5)
+    first = heat(a, p).json()
+    assert heat(b, p).json()["computed_at"] == first["computed_at"]  # nicht neu gerechnet
+
+    b.measure(p, lat=LAT + 0.001, values=values(p, 33))  # entwertet auch den Cache von a
+    assert heat(a, p).json()["point_count"] == 6
+
+    b.delete(f"/projects/{p['id']}", alice)
+    assert not list(redis_db.scan_iter(match=f"mk:hm:*{p['id']}*"))
+
+
+def _result(n: int) -> dict:
+    return {"status": "ok", "point_count": n}
+
+
+@pytest.mark.anyio
+async def test_heatmap_cache_computes_once_across_workers(aredis):
+    other = AsyncRedis.from_url(TEST_REDIS_URL)
+    calls = 0
+
+    async def compute():
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.3)
+        return _result(calls)
+
+    a, b = HeatmapCache(aredis, 60, 0), HeatmapCache(other, 60, 0)
+    pid = uuid.uuid4()
+    try:
+        ra, rb = await asyncio.gather(
+            a.get(pid, ("k",), compute, 5), b.get(pid, ("k",), compute, 5)
+        )
+        assert calls == 1 and ra == rb and ra["point_count"] == 1
+        await b.invalidate(pid)
+        assert (await a.get(pid, ("k",), compute, 5))["point_count"] == 2
+    finally:
+        await other.aclose()
+
+
+@pytest.mark.anyio
+async def test_heatmap_cache_timeout_fails_but_result_is_kept(aredis):
+    cache = HeatmapCache(aredis, 60, 0)
+    pid = uuid.uuid4()
+
+    async def slow():
+        await asyncio.sleep(0.3)
+        return _result(1)
+
+    async def must_not_run():
+        raise AssertionError("hätte aus dem Cache kommen müssen")
+
+    assert (await cache.get(pid, ("k",), slow, 0.05))["status"] == "failed"
+    await asyncio.sleep(0.4)  # die Berechnung lief im Hintergrund weiter
+    assert (await cache.get(pid, ("k",), must_not_run, 5)) == {
+        **_result(1),
+        "computed_at": ANY,
+    }
+
+
+@pytest.mark.anyio
+async def test_heatmap_cache_failed_computation_releases_the_lock(aredis):
+    cache = HeatmapCache(aredis, 60, 0)
+    pid = uuid.uuid4()
+
+    async def boom():
+        raise RuntimeError("kaputt")
+
+    async def ok():
+        return _result(1)
+
+    assert (await cache.get(pid, ("k",), boom, 5))["status"] == "failed"
+    assert (await cache.get(pid, ("k",), ok, 1))["status"] == "ok"
