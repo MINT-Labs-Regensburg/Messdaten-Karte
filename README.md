@@ -18,6 +18,8 @@ Webanwendung, mit der mehrere Personen gemeinsam **ortsbezogene Messwerte** (Tem
 - **Validierung** auf dem Server: Punkt im Kreis, Werte innerhalb der Grenzen der Messgröße, Limits pro Projekt
 - **Export**: CSV, GeoJSON sowie Kartenbild als SVG (Vektor) oder PNG/JPEG mit Hintergrundkarte und einstellbarer Auflösung
 - **API-Tokens** (`measurements:write` für Sensoren, `full` für Skripte), optional auf ein Projekt beschränkt
+- **Statistik** pro Messgröße (Anzahl, Min/Max/Mittel, Verlauf pro Stunde/Tag/Woche/Monat) über die API
+- **MCP-Server** ([`mcp-server/`](mcp-server/README.md)): KI-Assistenten wie Claude legen Projekte an, werten Messungen aus und exportieren, mit einem API-Token über die REST-API
 - **Zweisprachig** (Deutsch und Englisch), Hell- und Dunkelmodus, bedienbar auf dem Handy
 - **Archivieren** von Projekten, Moderation (Messungen ausblenden oder löschen)
 
@@ -33,6 +35,7 @@ flowchart LR
     A -.->|"nur beim Bildexport"| T["Kachelserver<br/>OSM / Esri"]
     B -.->|"Kartenkacheln"| T
     S["Sensoren<br/>(ESP32, Skripte)"] -->|"Bearer-Token"| P
+    M["MCP-Server<br/>(KI-Assistent)"] -->|"Bearer-Token"| P
 ```
 
 **Frontend** (`frontend/`): Single-Page-App mit React 18, Vite und TypeScript. Zustand und Server-Daten über TanStack Query, Karte mit Leaflet, Texte über `react-i18next`. nginx liefert die gebauten Dateien aus und leitet `/api` (inklusive WebSocket) an das Backend weiter.
@@ -57,7 +60,7 @@ Das Backend kann mit **mehreren Worker-Prozessen** laufen (`WEB_CONCURRENCY`, St
 .
 ├── backend/                FastAPI-Anwendung
 │   ├── app/
-│   │   ├── routers/        Endpunkte (Auth, Projekte, Messungen, Heatmap, Export, Tokens, Admin, Live)
+│   │   ├── routers/        Endpunkte (Auth, Projekte, Messungen, Heatmap, Statistik, Export, Tokens, Admin, Live)
 │   │   ├── services/       Heatmap, Hub, Rate-Limit, Kacheln, Bildrenderer, Geometrie
 │   │   ├── models.py       Datenbankmodelle (SQLAlchemy)
 │   │   ├── schemas.py      Ein-/Ausgabe-Schemas (Pydantic)
@@ -71,6 +74,7 @@ Das Backend kann mit **mehreren Worker-Prozessen** laufen (`WEB_CONCURRENCY`, St
 │       ├── components/     gemeinsame Bausteine
 │       ├── api/            API-Client und Typen
 │       └── i18n/           Übersetzungen (de.json, en.json)
+├── mcp-server/             MCP-Server für KI-Assistenten (eigenes Python-Paket, spricht die REST-API)
 ├── compose.yaml            Datenbank, Backend, Frontend
 ├── openapi.yaml            API-Beschreibung
 ├── projekt.md              Fachliche Beschreibung und Festlegungen
@@ -186,11 +190,22 @@ npm test
 npm run build
 ```
 
+### MCP-Server
+
+```bash
+cd mcp-server
+uv sync
+uv run ruff format . && uv run ruff check .
+uv run pytest
+```
+
+Die Werkzeuge laufen in den Backend-Tests gegen die echte App (`backend/tests/test_mcp_server.py`). Einrichtung für Claude Desktop, Claude Code und andere MCP-Clients: [`mcp-server/README.md`](mcp-server/README.md).
+
 Mehr dazu in [`backend/README.md`](backend/README.md) und [`frontend/README.md`](frontend/README.md).
 
 ## Continuous Integration und Releases
 
-- **CI** (`.github/workflows/ci.yml`) läuft bei jedem Push auf einen Branch und bei jedem Pull Request: Backend (ruff, pytest gegen Postgres und Redis), Frontend (Typecheck, Tests, Build) und ein Probebau beider Docker-Images.
+- **CI** (`.github/workflows/ci.yml`) läuft bei jedem Push auf einen Branch und bei jedem Pull Request: Backend (ruff, pytest gegen Postgres und Redis, inklusive der MCP-Werkzeuge), MCP-Server (ruff, pytest), Frontend (Typecheck, Tests, Build) und ein Probebau beider Docker-Images.
 - **Release** (`.github/workflows/release.yml`) startet bei einem Versions-Tag (`v1.2.0`, Vorabversion `v1.2.0-rc.1`): zuerst alle Tests, dann werden die Docker-Images gebaut und veröffentlicht, danach entsteht das GitHub Release mit automatisch erzeugten Notizen.
 
 ```bash
@@ -201,6 +216,7 @@ git tag v1.2.0 && git push origin v1.2.0
 
 - [`projekt.md`](projekt.md): fachliche Beschreibung, Rollen, Datenmodell und alle Festlegungen
 - [`openapi.yaml`](openapi.yaml): REST- und WebSocket-Schnittstelle
+- [`mcp-server/README.md`](mcp-server/README.md): MCP-Server einrichten, Werkzeuge
 
 ## Lizenz
 

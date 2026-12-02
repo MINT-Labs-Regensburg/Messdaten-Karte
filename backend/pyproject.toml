@@ -28,7 +28,12 @@ dev = [
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.6",
+    # MCP-Server (../mcp-server): seine Werkzeuge werden gegen die echte App getestet
+    "messdaten-karte-mcp",
 ]
+
+[tool.uv.sources]
+messdaten-karte-mcp = { path = "../mcp-server", editable = true }
 
 [tool.ruff]
 target-version = "py314"

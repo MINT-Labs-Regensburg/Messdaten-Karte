@@ -21,6 +21,7 @@ from app.routers import (
     members,
     metrics,
     projects,
+    stats,
     tokens,
 )
 from app.security import hash_password
@@ -88,6 +89,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         metrics,
         measurements,
         heatmap,
+        stats,
         export,
         tokens,
         admin,

@@ -285,6 +285,42 @@ class MeasurementPage(BaseModel):
     next_cursor: str | None = None
 
 
+# ---------------------------------------------------------------- Statistik
+
+StatsInterval = Literal["hour", "day", "week", "month"]
+
+
+class StatsBucket(BaseModel):
+    start: datetime
+    count: int
+    min: float
+    max: float
+    mean: float
+
+
+class MetricStats(BaseModel):
+    metric_id: uuid.UUID
+    name: str
+    unit: str | None
+    count: int
+    min: float | None = None
+    max: float | None = None
+    mean: float | None = None
+    stddev: float | None = None
+    first_at: datetime | None = None
+    last_at: datetime | None = None
+    series: list[StatsBucket]
+
+
+class ProjectStats(BaseModel):
+    from_: datetime | None = Field(default=None, alias="from")
+    to: datetime | None = None
+    interval: StatsInterval
+    metrics: list[MetricStats]
+
+    model_config = {"populate_by_name": True}
+
+
 # ---------------------------------------------------------------- API-Tokens
 
 
