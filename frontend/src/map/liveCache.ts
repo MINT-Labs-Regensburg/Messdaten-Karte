@@ -44,6 +44,17 @@ export function applyMeasurementEvent(qc: QueryClient, projectId: string, event:
   }
 }
 
+/**
+ * Projekt-Ereignisse: Projekt und Heatmaps neu laden. Beim Archivieren leert der Server die
+ * Autorennamen aller Messungen, deshalb dann auch die Messungslisten neu laden.
+ */
+export function applyProjectEvent(qc: QueryClient, projectId: string, event: LiveEvent): void {
+  if (event.type.startsWith('measurement.')) return
+  void qc.invalidateQueries({ queryKey: ['project'] })
+  void qc.invalidateQueries({ queryKey: ['heatmap', projectId] })
+  if (event.type === 'project.archived') void qc.invalidateQueries({ queryKey: ['measurements', projectId] })
+}
+
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
 /** Heatmaps nach Änderungen höchstens alle paar Sekunden neu anfordern (entprellt). */

@@ -7,6 +7,7 @@ import { Circle, MapContainer, Marker, TileLayer, useMap, useMapEvents } from 'r
 import type { LatLon } from '../api/types'
 import { parseDecimal } from '../lib/format'
 import { OSM } from '../lib/tiles'
+import { RadiusField } from './RadiusField'
 
 interface AreaPickerProps {
   center: LatLon | null
@@ -110,23 +111,12 @@ export function AreaPicker({ center, radius, maxRadius, onChange }: AreaPickerPr
       </div>
 
       <div className="row wrap">
-        <label className="field grow">
-          <span>{t('area.radius', { max: maxRadius })}</span>
-          <span className="row">
-            <input
-              type="range"
-              className="range"
-              min={10}
-              max={maxRadius}
-              step={10}
-              value={Math.min(radius, maxRadius)}
-              aria-label={t('area.radius_label')}
-              onChange={(e) => center && onChange({ center, radius: Number(e.target.value) })}
-              disabled={!center}
-            />
-            <strong className="disp radius-value">{t('area.meters', { m: radius })}</strong>
-          </span>
-        </label>
+        <RadiusField
+          radius={radius}
+          maxRadius={maxRadius}
+          disabled={!center}
+          onChange={(r) => center && onChange({ center, radius: r })}
+        />
       </div>
 
       <div className="form-grid">

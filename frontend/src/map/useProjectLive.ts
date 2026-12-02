@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 
 import type { LiveEvent } from '../api/types'
-import { applyMeasurementEvent, scheduleHeatmapRefresh } from './liveCache'
+import { applyMeasurementEvent, applyProjectEvent, scheduleHeatmapRefresh } from './liveCache'
 
 export type LiveStatus = 'connecting' | 'live' | 'offline'
 
@@ -52,8 +52,7 @@ export function useProjectLive(projectId: string | undefined): LiveStatus {
           applyMeasurementEvent(qc, projectId, event)
           scheduleHeatmapRefresh(qc, projectId)
         } else {
-          void qc.invalidateQueries({ queryKey: ['project'] })
-          void qc.invalidateQueries({ queryKey: ['heatmap', projectId] })
+          applyProjectEvent(qc, projectId, event)
         }
       }
 

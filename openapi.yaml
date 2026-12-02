@@ -227,6 +227,11 @@ paths:
     put:
       tags: [Projects]
       summary: Projekt archivieren (nimmt keine Messungen mehr an)
+      description: >
+        Beim Übergang zu „archiviert“ wird `author_name` bei allen Messungen des Projekts
+        (auch ausgeblendeten) in derselben Transaktion geleert. Das ist unumkehrbar: Nach
+        dem Aufheben der Archivierung bleiben die Namen leer. Messwerte und Notizen bleiben
+        erhalten. Ist das Projekt bereits archiviert, ändert der Aufruf nichts.
       responses:
         '204': { description: Archiviert }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -234,6 +239,7 @@ paths:
     delete:
       tags: [Projects]
       summary: Archivierung aufheben
+      description: Beim Archivieren geleerte Autorennamen werden nicht wiederhergestellt.
       responses:
         '204': { description: Reaktiviert }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -276,6 +282,36 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+
+  /projects/{project}/members/candidates:
+    parameters:
+      - $ref: '#/components/parameters/ProjectRef'
+    get:
+      tags: [Members]
+      summary: Benutzer zum Hinzufügen suchen (Owner/Admin)
+      description: >
+        Aktive Benutzer, die noch kein Mitglied des Projekts sind, sortiert nach Benutzername.
+        Nur Minimaldaten (id, username). Die Suche `q` ist eine Teilstring-Suche ohne
+        Groß-/Kleinschreibung; `%` und `_` werden wörtlich gesucht. Ohne `q` die ersten
+        `limit` Benutzer.
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 64 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: Kandidaten
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/MemberCandidate' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /projects/{project}/members/{user_id}:
     parameters:
@@ -933,6 +969,13 @@ components:
         user_id: { type: string, format: uuid }
         username: { type: string }
         role: { $ref: '#/components/schemas/ProjectRole' }
+
+    MemberCandidate:
+      type: object
+      required: [id, username]
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
 
     Project:
       type: object

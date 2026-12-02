@@ -147,6 +147,42 @@ def test_archive_and_reactivate(api, alice, bob):
     assert api.measure(p).status_code == 201
 
 
+def test_archive_clears_author_names_of_this_project_only(api, db, alice, bob):
+    p = api.project(alice)
+    other = api.project(alice, name="Anderes")
+    api.measure(p, author_name="Mario", note="bleibt")
+    hidden = api.measure(p, alice, author_name="Alice").json()
+    api.patch(f"/projects/{p['id']}/measurements/{hidden['id']}", alice, json={"hidden": True})
+    api.measure(other, author_name="Erika")
+
+    def names(project_id):
+        rows = db.execute(
+            "SELECT author_name, note FROM measurements WHERE project_id = %s ORDER BY note",
+            (project_id,),
+        )
+        return rows.fetchall()
+
+    assert api.put(f"/projects/{p['id']}/archive", bob).status_code == 403
+    assert {n for n, _ in names(p["id"])} == {"Mario", "Alice"}
+
+    assert api.put(f"/projects/{p['id']}/archive", alice).status_code == 204
+    # auch ausgeblendete Messungen; Notizen bleiben
+    assert names(p["id"]) == [(None, "bleibt"), (None, None)]
+    assert names(other["id"]) == [("Erika", None)]
+
+    # Reaktivieren bringt die Namen nicht zurück
+    assert api.delete(f"/projects/{p['id']}/archive", alice).status_code == 204
+    assert {n for n, _ in names(p["id"])} == {None}
+
+
+def test_archive_by_admin_clears_author_names(api, db, alice, admin):
+    p = api.project(alice)
+    api.measure(p, author_name="Mario")
+    assert api.put(f"/projects/{p['id']}/archive", admin).status_code == 204
+    rows = db.execute("SELECT author_name FROM measurements WHERE project_id = %s", (p["id"],))
+    assert rows.fetchall() == [(None,)]
+
+
 def test_archive_via_api_token_is_rejected_too(api, alice):
     p = api.project(alice)
     token = api.post("/tokens", alice, json={"name": "esp", "scope": "measurements:write"}).json()[
@@ -209,6 +245,60 @@ def test_member_management(api, alice, bob):
     assert api.patch(f"/projects/{p['id']}", bob, json={"name": "von bob"}).status_code == 200
     assert api.patch(f"{url}/{alice.id}", bob, json={"role": "editor"}).status_code == 403
     assert api.delete(f"{url}/{alice.id}", bob).status_code == 403
+
+
+def test_member_candidates_permissions(api, alice, bob, admin):
+    p = api.project(alice)
+    url = f"/projects/{p['id']}/members/candidates"
+    carol = api.register("carol")
+    assert api.get(url).status_code == 401  # anonym
+    assert api.get(url, carol).status_code == 403  # angemeldet, kein Mitglied
+    api.post(f"/projects/{p['id']}/members", alice, json={"username": "bob", "role": "editor"})
+    assert api.get(url, bob).status_code == 403  # Mitglied ohne Owner-Rolle
+    assert api.get(url, alice).status_code == 200  # Owner
+    assert api.get(url, admin).status_code == 200  # Admin ohne Mitgliedschaft
+
+
+def test_member_candidates_private_project_hidden_from_strangers(api, alice, bob):
+    p = api.project(alice, is_public=False)
+    url = f"/projects/{p['id']}/members/candidates"
+    assert api.get(url).status_code == 404
+    assert api.get(url, bob).status_code == 404
+
+
+def test_member_candidates_only_active_non_members_minimal_data(api, db, alice, bob, admin):
+    p = api.project(alice)
+    for name in ("carol", "dave", "erin"):
+        api.register(name)
+    db.execute("UPDATE users SET is_active = false WHERE username = 'dave'")
+    api.post(f"/projects/{p['id']}/members", alice, json={"username": "bob"})
+
+    r = api.get(f"/projects/{p['id']}/members/candidates", alice)
+    assert r.status_code == 200
+    items = r.json()
+    # alice und bob sind schon Mitglieder, dave ist deaktiviert
+    assert [u["username"] for u in items] == ["carol", "erin", "root"]
+    assert all(set(u) == {"id", "username"} for u in items)
+
+
+def test_member_candidates_search_and_limit(api, alice):
+    p = api.project(alice)
+    url = f"/projects/{p['id']}/members/candidates"
+    for name in ("Anna", "hannah", "johanna", "bert", "an_dy", "anXdy"):
+        api.register(name)
+
+    def names(response):
+        return [u["username"] for u in response.json()]
+
+    assert names(api.get(url, alice, params={"q": "ANN"})) == ["Anna", "hannah", "johanna"]
+    # Platzhalter werden wörtlich gesucht
+    assert names(api.get(url, alice, params={"q": "n_d"})) == ["an_dy"]
+    assert names(api.get(url, alice, params={"q": "  "})) == names(api.get(url, alice))
+    assert names(api.get(url, alice, params={"limit": 2})) == ["an_dy", "Anna"]
+    assert len(api.get(url, alice).json()) == 6
+    assert api.get(url, alice, params={"limit": 0}).status_code == 422
+    assert api.get(url, alice, params={"limit": 51}).status_code == 422
+    assert api.get(url, alice, params={"q": "x" * 65}).status_code == 422
 
 
 def test_last_owner_is_protected(api, alice, bob):

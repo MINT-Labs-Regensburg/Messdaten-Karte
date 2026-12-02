@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Query, Request
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -263,6 +263,12 @@ async def archive_project(request: Request, access: Access, db: DB) -> None:
     project = access.project
     if project.archived_at is None:
         project.archived_at = datetime.now(UTC)
+        # Personenbezogene Daten entfernen (unumkehrbar, auch bei späterer Reaktivierung)
+        await db.execute(
+            update(Measurement)
+            .where(Measurement.project_id == project.id, Measurement.author_name.is_not(None))
+            .values(author_name=None)
+        )
         await db.commit()
         await events.project_archived(request, project)
 

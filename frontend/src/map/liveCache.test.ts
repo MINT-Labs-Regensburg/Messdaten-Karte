@@ -2,7 +2,8 @@ import { QueryClient } from '@tanstack/react-query'
 import { describe, expect, it } from 'vitest'
 
 import type { Measurement } from '../api/types'
-import { applyMeasurementEvent, inRange } from './liveCache'
+import { projectFixture } from '../test/utils'
+import { applyMeasurementEvent, applyProjectEvent, inRange } from './liveCache'
 
 function m(id: string, at: string, hidden = false): Measurement {
   return {
@@ -88,5 +89,19 @@ describe('Live-Ereignisse im Cache', () => {
     qc.setQueryData(key(), [m('a', '2026-03-01T10:00:00Z')])
     applyMeasurementEvent(qc, 'p1', { type: 'project.archived' })
     expect(qc.getQueryData<Measurement[]>(key())).toHaveLength(1)
+  })
+
+  it('Archivieren lädt die Messungen neu (Autorennamen wurden geleert), andere Projekt-Ereignisse nicht', () => {
+    const { qc } = setup()
+    qc.setQueryData(key(), [m('a', '2026-03-01T10:00:00Z')])
+    qc.setQueryData(['measurements', 'p2', undefined, undefined, false], [])
+    const stale = (k: readonly unknown[]) => qc.getQueryState(k)?.isInvalidated
+
+    applyProjectEvent(qc, 'p1', { type: 'project.updated', project: projectFixture() })
+    expect(stale(key())).toBe(false)
+
+    applyProjectEvent(qc, 'p1', { type: 'project.archived' })
+    expect(stale(key())).toBe(true)
+    expect(stale(['measurements', 'p2', undefined, undefined, false])).toBe(false)
   })
 })

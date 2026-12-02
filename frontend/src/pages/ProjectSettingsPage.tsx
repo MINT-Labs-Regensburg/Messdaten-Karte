@@ -11,6 +11,7 @@ import { ExportDialog } from '../components/ExportDialog'
 import { MetricDialog } from '../components/MetricForm'
 import { ShareDialog } from '../components/ShareDialog'
 import { Spinner } from '../components/Spinner'
+import { UserPicker } from '../components/UserPicker'
 import { useToast } from '../components/Toast'
 import { gradientCss } from '../lib/colorScales'
 import { errorMessage } from '../lib/errors'
@@ -351,7 +352,11 @@ function MembersSection({ project, isOwner }: { project: ProjectDetail; isOwner:
     queryKey: ['project', project.id, 'members'],
     queryFn: () => api.get<Member[]>(`/projects/${project.id}/members`),
   })
-  const refresh = () => qc.invalidateQueries({ queryKey: ['project', project.id, 'members'] })
+  const refresh = () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: ['project', project.id, 'members'] }),
+      qc.invalidateQueries({ queryKey: ['project', project.id, 'member-candidates'] }),
+    ])
 
   const add = useMutation({
     mutationFn: () => api.post(`/projects/${project.id}/members`, { username: username.trim(), role }),
@@ -415,17 +420,13 @@ function MembersSection({ project, isOwner }: { project: ProjectDetail; isOwner:
       </ul>
       {isOwner && (
         <form className="row wrap end" onSubmit={onAdd}>
-          <label className="field grow">
-            <span>{t('settings.add_member')}</span>
-            <input
-              className="input"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder={t('auth.username')}
-              autoCapitalize="none"
-              required
-            />
-          </label>
+          <UserPicker
+            projectId={project.id}
+            label={t('settings.add_member')}
+            value={username}
+            onChange={setUsername}
+            placeholder={t('auth.username')}
+          />
           <select
             className="input role-select"
             value={role}
@@ -480,11 +481,18 @@ function DangerSection({ project, isOwner }: { project: ProjectDetail; isOwner: 
   const { t } = useTranslation()
   const navigate = useNavigate()
   const refresh = useRefresh()
+  const qc = useQueryClient()
   const [confirming, setConfirming] = useState(false)
+  const [confirmingArchive, setConfirmingArchive] = useState(false)
 
   const archive = useMutation({
     mutationFn: () => (project.archived ? api.delete(`/projects/${project.id}/archive`) : api.put(`/projects/${project.id}/archive`)),
-    onSuccess: refresh,
+    onSuccess: async () => {
+      setConfirmingArchive(false)
+      // Beim Archivieren leert der Server die Autorennamen: gecachte Messungen verwerfen
+      await qc.invalidateQueries({ queryKey: ['measurements', project.id] })
+      await refresh()
+    },
   })
   const remove = useMutation({
     mutationFn: () => api.delete(`/projects/${project.id}`),
@@ -502,7 +510,12 @@ function DangerSection({ project, isOwner }: { project: ProjectDetail; isOwner: 
           <div className="strong">{project.archived ? t('settings.unarchive') : t('settings.archive')}</div>
           <div className="help">{project.archived ? t('settings.unarchive_help') : t('settings.archive_help')}</div>
         </div>
-        <button type="button" className="btn btn-secondary" onClick={() => archive.mutate()} disabled={archive.isPending}>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => (project.archived ? archive.mutate() : setConfirmingArchive(true))}
+          disabled={archive.isPending}
+        >
           {project.archived ? t('settings.unarchive') : t('settings.archive')}
         </button>
       </div>
@@ -517,10 +530,25 @@ function DangerSection({ project, isOwner }: { project: ProjectDetail; isOwner: 
           </button>
         </div>
       )}
-      {archive.error && (
+      {archive.error && !confirmingArchive && (
         <p className="error-text" role="alert">
           {errorMessage(t, archive.error)}
         </p>
+      )}
+      {confirmingArchive && (
+        <Confirm
+          title={t('settings.archive')}
+          message={t('settings.archive_message', { name: project.name })}
+          confirmLabel={t('settings.archive_confirm')}
+          danger
+          busy={archive.isPending}
+          error={archive.error ? errorMessage(t, archive.error) : null}
+          onConfirm={() => archive.mutate()}
+          onCancel={() => {
+            setConfirmingArchive(false)
+            archive.reset()
+          }}
+        />
       )}
       {confirming && (
         <Confirm

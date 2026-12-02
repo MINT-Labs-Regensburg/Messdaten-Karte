@@ -102,6 +102,11 @@ export interface ProjectCreateBody {
   metrics: MetricInput[]
 }
 
+export interface MemberCandidate {
+  id: string
+  username: string
+}
+
 export interface Member {
   user_id: string
   username: string
