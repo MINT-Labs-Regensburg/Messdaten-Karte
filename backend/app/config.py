@@ -15,6 +15,9 @@ class Settings(DatabaseSettings):
 
     secret_key: str = Field(min_length=32)
 
+    # Gemeinsamer Zustand aller Worker-Prozesse: Rate-Limits, Live-Ereignisse, Heatmap-Cache
+    redis_url: str
+
     # Sessions / Cookies
     cookie_secure: bool = True
     session_max_age_s: int = 12 * 3600
@@ -27,7 +30,7 @@ class Settings(DatabaseSettings):
     edit_window_seconds: int = 900
     registration_default: bool = True
 
-    # Rate-Limits (in-memory, pro Prozess)
+    # Rate-Limits (in Redis, gelten über alle Worker)
     anon_rate_limit_count: int = 30
     anon_rate_limit_window_s: int = 60
     auth_rate_limit_count: int = 10
@@ -38,7 +41,7 @@ class Settings(DatabaseSettings):
     heatmap_max_points: int = 700
     heatmap_timeout_s: float = 20.0
     heatmap_min_interval_s: float = 2.0
-    heatmap_cache_size: int = 256
+    heatmap_cache_ttl_s: int = 3600
 
     # Bildexport mit Hintergrundkarte: Der Server lädt die Kacheln (siehe app/services/tiles.py).
     # Die Nutzungsbedingungen von OSM verlangen einen User-Agent, der die Anwendung identifiziert;

@@ -1,4 +1,9 @@
-from tests.conftest import PASSWORD
+import asyncio
+
+import pytest
+
+from app.main import bootstrap_admin, create_app
+from tests.conftest import PASSWORD, make_settings
 
 
 def test_admin_endpoints_forbidden_for_others(api, alice):
@@ -105,3 +110,18 @@ def test_bootstrap_admin_from_environment(make_api):
     chef = api.login("chef")
     assert api.get("/me", chef).json()["user"]["is_admin"] is True
     assert api.get("/admin/users", chef).status_code == 200
+
+
+@pytest.mark.anyio
+async def test_bootstrap_admin_tolerates_parallel_workers(db):
+    """Mehrere Worker legen beim Start gleichzeitig den Admin an: einer gewinnt, keiner stürzt."""
+    settings = make_settings(admin_username="chef", admin_password=PASSWORD)
+    apps = [create_app(settings) for _ in range(2)]
+    try:
+        await asyncio.gather(*(bootstrap_admin(app) for app in apps))
+    finally:
+        for app in apps:
+            await app.state.engine.dispose()
+            await app.state.redis.aclose()
+    row = db.execute("SELECT count(*) FROM users WHERE username = 'chef'").fetchone()
+    assert row[0] == 1

@@ -27,8 +27,9 @@ Webanwendung, mit der mehrere Personen gemeinsam **ortsbezogene Messwerte** (Tem
 flowchart LR
     B["Browser<br/>(React-App)"] -->|HTTPS| P["Reverse Proxy<br/>(z. B. HAProxy, TLS)"]
     P --> N["Frontend-Container<br/>nginx: statische App + Proxy für /api"]
-    N -->|"/api, WebSocket"| A["Backend-Container<br/>FastAPI (uvicorn, 1 Prozess)"]
+    N -->|"/api, WebSocket"| A["Backend-Container<br/>FastAPI (uvicorn, mehrere Worker)"]
     A --> D[("PostgreSQL 15")]
+    A --> R[("Redis<br/>flüchtiger Zustand")]
     A -.->|"nur beim Bildexport"| T["Kachelserver<br/>OSM / Esri"]
     B -.->|"Kartenkacheln"| T
     S["Sensoren<br/>(ESP32, Skripte)"] -->|"Bearer-Token"| P
@@ -43,12 +44,12 @@ flowchart LR
 | Anmeldung | Session-Cookie (signiert, `HttpOnly`, `Secure`, `SameSite=Lax`), „Angemeldet bleiben“ verlängert die Laufzeit; Passwortänderung, Admin-Reset und Sperren machen alte Sessions sofort ungültig |
 | CSRF | Header `X-CSRF-Token` für schreibende Requests mit Session-Cookie; Bearer-Tokens und anonyme Requests brauchen ihn nicht |
 | Berechtigungen | Zentral in `app/deps.py`: nicht sichtbare Projekte liefern 404, Mitglieder und Admins dürfen immer messen, alle anderen nur bei „öffentlich + bearbeitbar“ |
-| Live-Updates | WebSocket-Kanal pro Projekt (`app/services/hub.py`); Mitglieder erhalten zusätzlich Moderationsereignisse |
-| Heatmap | Ordinary Kriging, dessen Punkte sich über das ganze Gebiet beeinflussen; IDW-Fallback bei Fehlern; Cache mit Entprellung (`app/services/heatmap.py`) |
+| Live-Updates | WebSocket-Kanal pro Projekt (`app/services/hub.py`), über Redis Pub/Sub an alle Worker verteilt; Mitglieder erhalten zusätzlich Moderationsereignisse |
+| Heatmap | Ordinary Kriging, dessen Punkte sich über das ganze Gebiet beeinflussen; IDW-Fallback bei Fehlern; gemeinsamer Cache in Redis mit Entprellung, pro Ergebnis rechnet nur ein Worker (`app/services/heatmap.py`) |
 | Bildexport | Matplotlib; die Hintergrundkarte setzt der Server aus Kacheln zusammen (`app/services/tiles.py`) |
 | Fehler | Maschinenlesbare Codes (`{"code": "...", "message": "..."}`), das Frontend übersetzt sie |
 
-Das Backend läuft bewusst mit **einem Prozess**: Rate-Limits, WebSocket-Hub und Heatmap-Cache liegen im Arbeitsspeicher. Für den vorgesehenen Maßstab (Homelab; Tausende gleichzeitige Nutzer sind kein Ziel) reicht das; für mehrere Prozesse müssten diese drei Teile in einen gemeinsamen Speicher ziehen.
+Das Backend kann mit **mehreren Worker-Prozessen** laufen (`WEB_CONCURRENCY`, Standard in Compose: 2). Was alle Worker gemeinsam sehen müssen, liegt in **Redis**: Rate-Limits (atomar per Lua-Skript), Live-Ereignisse (Pub/Sub; die WebSocket-Verbindungen selbst bleiben im Worker, der sie angenommen hat) und der Heatmap-Cache. Redis hält nur flüchtigen Zustand und läuft ohne Persistenz; nach einem Neustart sind Cache und Rate-Limit-Zähler leer. Ereignisse, die während eines Verbindungsabbruchs zu Redis entstehen, gehen verloren; das Frontend lädt nach einem Wiederverbinden ohnehin neu.
 
 ### Projektstruktur
 
@@ -110,8 +111,8 @@ docker compose exec -it backend python -m app.cli create-admin <benutzername>
 
 - **HTTPS ist nötig**: Der Browser erlaubt Standortabfragen nur über HTTPS, und die Session-Cookies sind `Secure`. Nur für lokale Tests über reines HTTP `COOKIE_SECURE=false` setzen.
 - Der Proxy muss **WebSockets** durchreichen und leitet auf den Frontend-Port (`HTTP_BIND`/`HTTP_PORT`, Standard `127.0.0.1:8080`). Das Frontend-nginx übernimmt die Client-IP aus `X-Forwarded-For` von privaten Adressen.
-- Daten liegen im Volume `pgdata`. Sicherungen z. B. mit `pg_dump`.
-- Die Kartenkacheln lädt der **Browser** direkt von OpenStreetMap bzw. Esri; dabei sehen diese Dienste die IP der Besucher. Die Anwendung selbst speichert keine IP-Adressen (außer kurzzeitig für Rate-Limits im Arbeitsspeicher). Schriften werden selbst ausgeliefert.
+- Daten liegen im Volume `pgdata`. Sicherungen z. B. mit `pg_dump`. Redis braucht keine Sicherung.
+- Die Kartenkacheln lädt der **Browser** direkt von OpenStreetMap bzw. Esri; dabei sehen diese Dienste die IP der Besucher. Die Anwendung selbst speichert keine IP-Adressen (außer kurzzeitig für Rate-Limits in Redis, ohne Persistenz und mit Ablaufzeit). Schriften werden selbst ausgeliefert.
 
 ### Fertige Images
 
@@ -139,6 +140,10 @@ Alle Einstellungen kommen aus Umgebungsvariablen (siehe [`.env.example`](.env.ex
 | `COOKIE_SECURE` | `true` | `Secure`-Flag der Cookies |
 | `TILE_USER_AGENT` | `MessdatenKarte/0.1 (self-hosted)` | User-Agent beim Laden von Kacheln für den Bildexport; bei öffentlichem Betrieb mit Kontaktdaten ergänzen (Nutzungsbedingungen von OpenStreetMap) |
 | `ALLOWED_ORIGINS` | `[]` | zusätzlich erlaubte Origins für WebSockets (JSON-Liste) |
+| `WEB_CONCURRENCY` | `2` (Compose), `1` (Image) | Anzahl der Backend-Worker-Prozesse |
+| `REDIS_URL` | in Compose gesetzt | Redis für den gemeinsamen Zustand der Worker; ohne Compose selbst angeben |
+| `REDIS_MAXMEMORY` | `256mb` | Speichergrenze des Redis-Containers |
+| `HEATMAP_CACHE_TTL_S` | `3600` | so lange bleibt ein Heatmap-Ergebnis im Cache |
 
 ## Entwicklung
 
@@ -150,7 +155,8 @@ Voraussetzung: [uv](https://docs.astral.sh/uv/) und Python 3.14 (uv lädt es bei
 
 ```bash
 cd backend
-cp .env.example .env            # DATABASE_URL und SECRET_KEY eintragen
+cp .env.example .env            # DATABASE_URL, SECRET_KEY und REDIS_URL eintragen
+docker run -d --name messdaten-redis -p 127.0.0.1:6379:6379 redis:8-alpine   # Redis für die Entwicklung
 uv sync
 uv run alembic upgrade head
 uv run python -m app.cli create-admin <benutzername>
@@ -159,10 +165,10 @@ uv run uvicorn app.main:create_app --factory --reload
 
 Die interaktive API-Dokumentation ist unter <http://localhost:8000/docs> erreichbar.
 
-Tests brauchen eine Wegwerf-Datenbank (der Datenbankname muss auf `_test` enden):
+Tests brauchen eine Wegwerf-Datenbank (der Datenbankname muss auf `_test` enden) und eine Wegwerf-Redis (wird vor jedem Test geleert):
 
 ```bash
-docker compose -f compose.test.yaml up -d --wait   # Postgres auf 127.0.0.1:55432
+docker compose -f compose.test.yaml up -d --wait   # Postgres auf 127.0.0.1:55432, Redis auf 127.0.0.1:56379
 uv run ruff format . && uv run ruff check .
 uv run pytest
 ```
@@ -184,7 +190,7 @@ Mehr dazu in [`backend/README.md`](backend/README.md) und [`frontend/README.md`]
 
 ## Continuous Integration und Releases
 
-- **CI** (`.github/workflows/ci.yml`) läuft bei jedem Push auf einen Branch und bei jedem Pull Request: Backend (ruff, pytest gegen Postgres), Frontend (Typecheck, Tests, Build) und ein Probebau beider Docker-Images.
+- **CI** (`.github/workflows/ci.yml`) läuft bei jedem Push auf einen Branch und bei jedem Pull Request: Backend (ruff, pytest gegen Postgres und Redis), Frontend (Typecheck, Tests, Build) und ein Probebau beider Docker-Images.
 - **Release** (`.github/workflows/release.yml`) startet bei einem Versions-Tag (`v1.2.0`, Vorabversion `v1.2.0-rc.1`): zuerst alle Tests, dann werden die Docker-Images gebaut und veröffentlicht, danach entsteht das GitHub Release mit automatisch erzeugten Notizen.
 
 ```bash

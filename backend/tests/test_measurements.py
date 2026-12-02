@@ -327,3 +327,14 @@ def test_measured_at_rules(api, alice):
     assert r.status_code == 422 and r.json()["code"] == "measured_at_not_allowed"
     r = api.measure(p, measured_at="2026-01-01T00:00:00Z")
     assert r.status_code == 422
+
+
+def test_anonymous_rate_limit_is_shared_between_workers(make_api):
+    """Zwei App-Instanzen an derselben Redis stehen für zwei Worker-Prozesse."""
+    a, b = make_api(anon_rate_limit_count=2), make_api(anon_rate_limit_count=2)
+    alice = a.register("alice")
+    p = a.project(alice)
+    assert a.measure(p).status_code == 201
+    assert b.measure(p).status_code == 201
+    assert a.measure(p).status_code == 429
+    assert b.measure(p).status_code == 429
