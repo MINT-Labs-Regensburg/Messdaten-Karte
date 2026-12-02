@@ -253,7 +253,7 @@ async def delete_project(request: Request, access: Access, db: DB) -> None:
     project = access.project
     await db.delete(project)
     await db.commit()
-    request.app.state.heatmap_cache.drop_project(project.id)
+    await request.app.state.heatmap_cache.drop_project(project.id)
     await request.app.state.hub.close_all(project.id)
 
 

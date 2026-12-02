@@ -24,14 +24,14 @@ def _dump(model: Any) -> Any:
 
 
 async def measurement_created(request: Request, m: Measurement) -> None:
-    _cache(request).invalidate(m.project_id)
+    await _cache(request).invalidate(m.project_id)
     event = {"type": "measurement.created", "measurement": _dump(measurement_out(m))}
     await _hub(request).publish(m.project_id, event)
 
 
 async def measurement_updated(request: Request, m: Measurement, was_hidden: bool) -> None:
     """Änderung an einer Messung; `was_hidden` ist der Zustand vor der Änderung."""
-    _cache(request).invalidate(m.project_id)
+    await _cache(request).invalidate(m.project_id)
     hub = _hub(request)
     out = _dump(measurement_out(m))
     if m.hidden and not was_hidden:
@@ -56,14 +56,14 @@ async def measurement_updated(request: Request, m: Measurement, was_hidden: bool
 async def measurement_deleted(
     request: Request, project_id: uuid.UUID, measurement_id: uuid.UUID
 ) -> None:
-    _cache(request).invalidate(project_id)
+    await _cache(request).invalidate(project_id)
     await _hub(request).publish(
         project_id, {"type": "measurement.deleted", "measurement_id": str(measurement_id)}
     )
 
 
 async def project_updated(request: Request, project: Project) -> None:
-    _cache(request).invalidate(project.id)
+    await _cache(request).invalidate(project.id)
     hub = _hub(request)
     if project.is_public:
         await hub.publish(

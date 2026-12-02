@@ -1,10 +1,11 @@
-# Messdaten Karte – Produktions-Stack: PostgreSQL, Backend (FastAPI) und Frontend (nginx).
+# Messdaten Karte – Produktions-Stack: PostgreSQL, Redis, Backend (FastAPI) und Frontend (nginx).
 #
 #   cp .env.example .env     # Werte eintragen
-#   docker compose up -d     # nur Datenbank + Backend (API auf 127.0.0.1:8000)
+#   docker compose up -d     # nur Datenbank, Redis + Backend (API auf 127.0.0.1:8000)
 #   docker compose --profile frontend up -d --build   # komplett inkl. Frontend (nginx auf 127.0.0.1:8080)
 #
-# Das Backend läuft bewusst mit genau einem Prozess (siehe backend/docker-entrypoint.sh).
+# Redis hält den gemeinsamen Zustand der Backend-Worker (Rate-Limits, Live-Ereignisse,
+# Heatmap-Cache); Anzahl der Worker über WEB_CONCURRENCY.
 
 name: messdaten-karte
 
@@ -26,14 +27,47 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # Nur flüchtiger Zustand: keine Persistenz, kein Port nach außen. volatile-lru verdrängt bei
+  # Speichermangel nur Schlüssel mit Ablaufzeit (Cache, Rate-Limits), nie die Cache-Versionen.
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - ${REDIS_MAXMEMORY:-256mb}
+      - --maxmemory-policy
+      - volatile-lru
+    user: "999:1000"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    read_only: true
+    tmpfs:
+      - /data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
   backend:
     build: ./backend
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-messdaten}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-messdaten}
+      REDIS_URL: redis://redis:6379/0
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY in .env setzen (mind. 32 Zeichen)}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}

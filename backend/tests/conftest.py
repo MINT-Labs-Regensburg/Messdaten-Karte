@@ -6,10 +6,12 @@ from typing import Any
 
 import psycopg
 import pytest
+import redis
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from psycopg import sql
+from redis.asyncio import Redis as AsyncRedis
 
 from app.config import Settings
 from app.main import create_app
@@ -19,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+psycopg://postgres@localhost:55432/messdaten_test"
 )
+TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://localhost:56379/0")
 PASSWORD = "correct-horse-battery"
 SAFE = {"GET", "HEAD", "OPTIONS"}
 CENTER = {"lat": 49.0134, "lon": 12.1016}
@@ -52,7 +55,32 @@ def _schema():
 
 
 @pytest.fixture
-def db(_schema):
+def redis_db():
+    """Leere Test-Redis vor jedem Test (Rate-Limits, Heatmap-Cache)."""
+    client = redis.Redis.from_url(TEST_REDIS_URL)
+    try:
+        client.flushdb()
+    except redis.ConnectionError as exc:
+        client.close()
+        pytest.exit(
+            "Test-Redis nicht erreichbar. Starten mit:\n"
+            "  docker compose -f compose.test.yaml up -d --wait\n"
+            f"({exc})"
+        )
+    yield client
+    client.close()
+
+
+@pytest.fixture
+async def aredis(redis_db):
+    """Asynchroner Client auf die (geleerte) Test-Redis, für Tests der Dienste direkt."""
+    client = AsyncRedis.from_url(TEST_REDIS_URL)
+    yield client
+    await client.aclose()
+
+
+@pytest.fixture
+def db(_schema, redis_db):
     """Synchrone Verbindung für Setup/Prüfungen; leert vor jedem Test alle Tabellen."""
     conn = psycopg.connect(_libpq_url(), autocommit=True)
     tables = sql.SQL(", ").join(sql.Identifier(t.name) for t in Base.metadata.sorted_tables)
@@ -64,6 +92,7 @@ def db(_schema):
 def make_settings(**overrides: Any) -> Settings:
     values: dict[str, Any] = {
         "database_url": TEST_DATABASE_URL,
+        "redis_url": TEST_REDIS_URL,
         "secret_key": "test-secret-key-for-unit-tests-only-0123456789",
         "hash_scheme": "pbkdf2:sha256:1000",
         "heatmap_min_interval_s": 0,

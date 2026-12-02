@@ -141,3 +141,23 @@ def test_deleting_project_closes_connections(api, alice):
         api.delete(f"/projects/{p['id']}", alice)
         with pytest.raises(WebSocketDisconnect):
             ws.receive_json()
+
+
+def test_events_reach_clients_of_other_workers(make_api):
+    """Zwei App-Instanzen an derselben Redis stehen für zwei Worker-Prozesse."""
+    a, b = make_api(), make_api()
+    alice = a.register("alice")
+    p = a.project(alice)
+    with connect(a, p) as anon_ws, connect(a, p, alice) as member_ws:
+        created = b.measure(p, alice).json()
+        assert anon_ws.receive_json()["measurement"]["id"] == created["id"]
+        assert member_ws.receive_json()["measurement"]["id"] == created["id"]
+
+        b.patch(f"/projects/{p['id']}", alice, json={"is_public": False})
+        assert member_ws.receive_json()["type"] == "project.updated"
+        with pytest.raises(WebSocketDisconnect):
+            anon_ws.receive_json()
+
+        b.delete(f"/projects/{p['id']}", alice)
+        with pytest.raises(WebSocketDisconnect):
+            member_ws.receive_json()

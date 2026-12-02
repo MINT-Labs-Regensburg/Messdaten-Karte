@@ -118,7 +118,7 @@ async def create_measurement(
     if project.archived:
         raise ApiError(409, "project_archived", "Project is archived")
     if principal.user is None:
-        request.app.state.limiter.hit(
+        await request.app.state.limiter.hit(
             f"anon-measurement:{client_ip(request)}",
             settings.anon_rate_limit_count,
             settings.anon_rate_limit_window_s,
@@ -267,6 +267,6 @@ async def delete_measurement(
             None,
             {"type": "measurement.deleted", "measurement_id": str(measurement_id)},
         )
-        request.app.state.heatmap_cache.invalidate(access.project.id)
+        await request.app.state.heatmap_cache.invalidate(access.project.id)
     else:
         await events.measurement_deleted(request, access.project.id, measurement_id)

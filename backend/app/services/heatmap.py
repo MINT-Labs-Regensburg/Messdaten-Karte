@@ -1,16 +1,21 @@
 """Interpolation der Messpunkte auf ein Gitter im Projektkreis (Kriging, IDW-Fallback)."""
 
 import asyncio
+import contextlib
+import hashlib
+import json
 import math
 import time
 import uuid
-from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 import numpy as np
+from redis.asyncio import Redis
+from redis.asyncio.lock import Lock
+from redis.exceptions import RedisError
 
 from app.services.geo import circle_bounds, to_local_xy
 
@@ -179,25 +184,40 @@ def compute_grid(points: list[tuple[float, float, float]], spec: GridSpec) -> di
 
 
 CacheKey = tuple[Any, ...]
+CACHE_PREFIX = "mk:hm:"
+POLL_S = 0.1
 
 
 class HeatmapCache:
-    """Cache mit Entprellung: nach Änderungen höchstens alle `min_interval` s neu rechnen."""
+    """Gemeinsamer Cache aller Worker in Redis, mit Entprellung.
 
-    def __init__(self, size: int, min_interval: float):
-        self._size = size
+    Nach Änderungen wird höchstens alle `min_interval` s neu gerechnet. Pro Schlüssel rechnet
+    immer nur ein Worker (Redis-Sperre); die anderen warten auf sein Ergebnis. Einträge laufen
+    nach `ttl` s ab.
+    """
+
+    def __init__(self, redis: Redis, ttl: int, min_interval: float):
+        self._redis = redis
+        self._ttl = ttl
         self._min_interval = min_interval
-        self._entries: OrderedDict[CacheKey, tuple[int, float, dict[str, Any]]] = OrderedDict()
-        self._versions: dict[uuid.UUID, int] = {}
-        self._inflight: dict[CacheKey, asyncio.Task[dict[str, Any]]] = {}
+        self._inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
 
-    def invalidate(self, project_id: uuid.UUID) -> None:
-        self._versions[project_id] = self._versions.get(project_id, 0) + 1
+    @staticmethod
+    def _version_key(project_id: uuid.UUID) -> str:
+        return f"{CACHE_PREFIX}ver:{project_id}"
 
-    def drop_project(self, project_id: uuid.UUID) -> None:
-        self._versions.pop(project_id, None)
-        for key in [k for k in self._entries if k[0] == project_id]:
-            del self._entries[key]
+    @staticmethod
+    def _entry_key(project_id: uuid.UUID, key: CacheKey) -> str:
+        digest = hashlib.sha256(repr(key).encode()).hexdigest()
+        return f"{CACHE_PREFIX}entry:{project_id}:{digest}"
+
+    async def invalidate(self, project_id: uuid.UUID) -> None:
+        await self._redis.incr(self._version_key(project_id))
+
+    async def drop_project(self, project_id: uuid.UUID) -> None:
+        pattern = f"{CACHE_PREFIX}entry:{project_id}:*"
+        entries = [k async for k in self._redis.scan_iter(match=pattern)]
+        await self._redis.delete(self._version_key(project_id), *entries)
 
     async def get(
         self,
@@ -206,31 +226,58 @@ class HeatmapCache:
         compute: Callable[[], Awaitable[dict[str, Any]]],
         timeout: float,
     ) -> dict[str, Any]:
-        full_key = (project_id, *key)
-        version = self._versions.get(project_id, 0)
-        now = time.monotonic()
-        entry = self._entries.get(full_key)
-        if entry and (entry[0] == version or now - entry[1] < self._min_interval):
-            self._entries.move_to_end(full_key)
-            return entry[2]
-
-        task = self._inflight.get(full_key)
-        if task is None:
-            task = asyncio.create_task(self._run(full_key, version, compute))
-            self._inflight[full_key] = task
-            task.add_done_callback(lambda _t, k=full_key: self._inflight.pop(k, None))
         try:
-            return await asyncio.wait_for(asyncio.shield(task), timeout)
-        except Exception:  # Timeout oder Fehler in der Berechnung
+            return await asyncio.wait_for(self._get(project_id, key, compute, timeout), timeout)
+        except Exception:  # Timeout, Fehler in der Berechnung oder Redis nicht erreichbar
             return {"status": "failed", "point_count": 0}
 
-    async def _run(
-        self, full_key: CacheKey, version: int, compute: Callable[[], Awaitable[dict[str, Any]]]
+    async def _get(
+        self,
+        project_id: uuid.UUID,
+        key: CacheKey,
+        compute: Callable[[], Awaitable[dict[str, Any]]],
+        timeout: float,
     ) -> dict[str, Any]:
-        result = await compute()
-        result["computed_at"] = datetime.now(UTC).isoformat()
-        self._entries[full_key] = (version, time.monotonic(), result)
-        self._entries.move_to_end(full_key)
-        while len(self._entries) > self._size:
-            self._entries.popitem(last=False)
-        return result
+        entry_key = self._entry_key(project_id, key)
+        while True:
+            raw_version, raw_entry = await self._redis.mget(
+                self._version_key(project_id), entry_key
+            )
+            version = int(raw_version or 0)
+            if raw_entry is not None:
+                entry = json.loads(raw_entry)
+                fresh = entry["version"] == version
+                if fresh or time.time() - entry["at"] < self._min_interval:
+                    return entry["result"]
+
+            task = self._inflight.get(entry_key)
+            if task is None:
+                # Die Sperre überdauert den Timeout: die Berechnung läuft danach weiter und
+                # füllt den Cache für spätere Anfragen.
+                lock = self._redis.lock(
+                    entry_key + ":lock", timeout=2 * timeout, raise_on_release_error=False
+                )
+                if await lock.acquire(blocking=False):
+                    task = asyncio.create_task(self._run(entry_key, lock, version, compute))
+                    self._inflight[entry_key] = task
+                    task.add_done_callback(lambda _t, k=entry_key: self._inflight.pop(k, None))
+            if task is not None:
+                return await asyncio.shield(task)
+            await asyncio.sleep(POLL_S)  # ein anderer Worker rechnet gerade
+
+    async def _run(
+        self,
+        entry_key: str,
+        lock: Lock,
+        version: int,
+        compute: Callable[[], Awaitable[dict[str, Any]]],
+    ) -> dict[str, Any]:
+        try:
+            result = await compute()
+            result["computed_at"] = datetime.now(UTC).isoformat()
+            entry = {"version": version, "at": time.time(), "result": result}
+            await self._redis.set(entry_key, json.dumps(entry), ex=self._ttl)
+            return result
+        finally:
+            with contextlib.suppress(RedisError):
+                await lock.release()

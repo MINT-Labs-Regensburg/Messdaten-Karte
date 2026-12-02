@@ -3,7 +3,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from redis.asyncio import Redis
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import Settings
@@ -43,7 +45,11 @@ async def bootstrap_admin(app: FastAPI) -> None:
             hash_password, settings.admin_password, settings.hash_scheme
         )
         db.add(User(username=settings.admin_username, password_hash=password_hash, is_admin=True))
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError:
+            # Mehrere Worker starten gleichzeitig: ein anderer hat den Admin schon angelegt
+            await db.rollback()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -52,8 +58,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await bootstrap_admin(app)
+        await app.state.hub.start()
         yield
+        await app.state.hub.stop()
         await app.state.tile_fetcher.aclose()
+        await app.state.redis.aclose()
         await app.state.engine.dispose()
 
     app = FastAPI(title="Messdaten Karte API", version="0.1.0", lifespan=lifespan)
@@ -61,11 +70,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.engine = engine
     app.state.sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
-    app.state.limiter = RateLimiter()
-    app.state.hub = Hub()
+    # Gemeinsamer Zustand aller Worker; der Client verbindet sich erst bei Bedarf
+    redis = Redis.from_url(settings.redis_url)
+    app.state.redis = redis
+    app.state.limiter = RateLimiter(redis)
+    app.state.hub = Hub(redis)
     app.state.tile_fetcher = TileFetcher(settings.tile_user_agent, settings.export_max_tiles)
     app.state.heatmap_cache = HeatmapCache(
-        settings.heatmap_cache_size, settings.heatmap_min_interval_s
+        redis, settings.heatmap_cache_ttl_s, settings.heatmap_min_interval_s
     )
     register_error_handlers(app)
 
