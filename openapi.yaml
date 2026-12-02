@@ -23,6 +23,7 @@ tags:
   - name: Metrics
   - name: Measurements
   - name: Heatmap
+  - name: Statistics
   - name: Export
   - name: Tokens
   - name: Admin
@@ -553,6 +554,51 @@ paths:
               schema: { $ref: '#/components/schemas/Heatmap' }
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/ValidationError' }
+
+  /projects/{project}/stats:
+    parameters:
+      - $ref: '#/components/parameters/ProjectRef'
+    get:
+      tags: [Statistics]
+      summary: Statistik pro Messgröße
+      description: |
+        Anzahl, Minimum, Maximum, Mittelwert, Standardabweichung (Grundgesamtheit) sowie erste und
+        letzte Messung pro Messgröße, dazu ein zeitlicher Verlauf mit Anzahl/Min/Max/Mittel pro
+        Intervall. Intervallgrenzen in UTC; Intervalle ohne Messungen fehlen in `series`.
+        Messgrößen ohne Werte erscheinen mit `count: 0`. Ausgeblendete Messungen nur für
+        Mitglieder/Admin (`include_hidden=true`). API-Tokens brauchen den Scope `full`.
+      parameters:
+        - name: metric
+          in: query
+          description: Nur diese Messgrößen (mehrfach angebbar); Standard alle
+          schema:
+            type: array
+            items: { type: string, format: uuid }
+          style: form
+          explode: true
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - name: include_hidden
+          in: query
+          schema: { type: boolean, default: false }
+        - name: interval
+          in: query
+          description: Intervall des Verlaufs
+          schema: { type: string, enum: [hour, day, week, month], default: day }
+      responses:
+        '200':
+          description: Statistik
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectStats' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422':
+          description: '`unknown_metric`, `invalid_time_range` oder ungültige Parameter'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /projects/{project}/exports:
     parameters:
@@ -1160,6 +1206,43 @@ components:
               type: string
               description: Nur bei anonymen Requests, wird nur einmal ausgegeben
             edit_expires_at: { type: string, format: date-time }
+
+    ProjectStats:
+      type: object
+      required: [from, to, interval, metrics]
+      properties:
+        from: { type: [string, 'null'], format: date-time }
+        to: { type: [string, 'null'], format: date-time }
+        interval: { type: string, enum: [hour, day, week, month] }
+        metrics:
+          type: array
+          items: { $ref: '#/components/schemas/MetricStats' }
+
+    MetricStats:
+      type: object
+      required: [metric_id, name, unit, count, series]
+      properties:
+        metric_id: { type: string, format: uuid }
+        name: { type: string }
+        unit: { type: [string, 'null'] }
+        count: { type: integer }
+        min: { type: [number, 'null'] }
+        max: { type: [number, 'null'] }
+        mean: { type: [number, 'null'] }
+        stddev: { type: [number, 'null'], description: Standardabweichung der Grundgesamtheit }
+        first_at: { type: [string, 'null'], format: date-time }
+        last_at: { type: [string, 'null'], format: date-time }
+        series:
+          type: array
+          items:
+            type: object
+            required: [start, count, min, max, mean]
+            properties:
+              start: { type: string, format: date-time, description: Beginn des Intervalls (UTC) }
+              count: { type: integer }
+              min: { type: number }
+              max: { type: number }
+              mean: { type: number }
 
     Heatmap:
       type: object

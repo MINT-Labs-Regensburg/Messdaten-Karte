@@ -1,0 +1,39 @@
+[project]
+name = "messdaten-karte-mcp"
+version = "0.1.0"
+description = "MCP-Server für die Messdaten Karte: spricht die REST-API mit einem API-Token"
+license = "Apache-2.0"
+requires-python = ">=3.14"
+dependencies = [
+    "httpx>=0.28.1",
+    "mcp>=2.3.0",
+]
+
+[project.scripts]
+messdaten-mcp = "messdaten_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/messdaten_mcp"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]  # assert und Test-Tokens sind in Tests gewollt
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

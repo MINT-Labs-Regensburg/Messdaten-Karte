@@ -55,10 +55,31 @@ jobs:
         with:
           python-version: "3.14"
           enable-cache: true
-          cache-dependency-glob: backend/uv.lock
+          cache-dependency-glob: |
+            backend/uv.lock
+            mcp-server/uv.lock
       - run: uv sync --frozen
       - run: uv run ruff format --check .
       - run: uv run ruff check .
+      - run: uv run pytest
+
+  mcp-server:
+    name: MCP-Server (ruff, pytest)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: mcp-server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.14"
+          enable-cache: true
+          cache-dependency-glob: mcp-server/uv.lock
+      - run: uv sync --frozen
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      # Die Werkzeuge gegen die echte App laufen im Backend-Job (tests/test_mcp_server.py)
       - run: uv run pytest
 
   frontend:
